@@ -1,10 +1,10 @@
 # Distributed Systems Patterns
 
-Learn the patterns behind distributed systems by watching simple designs break, one failure at a time.
+Understand the core patterns behind distributed systems by starting with simple designs, watching where they fail, and working out the fix.
 
 **Read it online:** https://ssg721.github.io/distributed-systems-patterns/
 
-Each pattern starts from a concrete system that fails, tries the obvious fixes, shows exactly why they break, and builds the pattern one rule at a time. Then it shows how production systems such as etcd, Kafka, Spanner and CockroachDB use it, and what lesson to carry into your own designs.
+Each pattern starts with a simple design that fails, walks through the obvious fixes and why they fall apart, and derives the actual mechanism step by step. From there, it looks at how production systems like etcd, Kafka, Spanner, and CockroachDB use it.
 
 ## Contents
 

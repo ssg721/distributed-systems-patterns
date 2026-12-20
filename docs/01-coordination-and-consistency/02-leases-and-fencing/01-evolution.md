@@ -1,80 +1,66 @@
-# The Evolution of Distributed Coordination: How Leases and Fencing Conquered the Zombie Node
+# How leases and fencing evolved
 
-When you study system design today, concepts like leases and fencing tokens look like clean, elegant lines of code in a textbook. It is easy to take them for granted, assuming engineers designed them perfectly from day one.
+Distributed locks look simple on paper: one node asks for permission, does its work, and gives the lock back. Every step that turned that simple idea into leases, STONITH, and fencing tokens happened because a real failure broke the previous version.
 
-In reality, these patterns were forged through years of painful production outages, split-brain scenarios, and silent data corruption. Understanding why they evolved the way they did is one of the best ways to train your engineering intuition for distributed systems.
+## 1. Plain locks with no expiry
 
-## Phase 1: The Illusion of Eternity (Plain Locks with No Expiry)
+The most direct way to coordinate access to a shared resource is a central lock server. A client acquires the lock, performs its work, and sends a release message when it's done.
 
-In the early days of distributed computing, engineers tried the most intuitive approach to mutual exclusion: distributed locks.
+This works until the lock holder crashes, drops off the network, or hangs before sending the release. Because no other node can tell whether the holder is slow or dead, the lock stays held indefinitely and everything behind it stalls.
 
-**The Design:** A client requests a lock from a central lock server. The server grants it. The client does its critical work and sends a "release" message when finished.
+## 2. Leases (1989)
 
-**The Fatal Flaw:** What happens if the lock holder crashes, loses its network connection, or gets stuck in an infinite loop before releasing the lock?
+In 1989, Cary Gray and David Cheriton introduced **leases** in an SOSP paper on distributed file cache consistency. The same idea applies directly to locks and leadership.
 
-**The Result:** Permanent deadlock. The resource remains locked forever, and the entire system grinds to a halt because no one can tell the difference between a "slow" process and a "dead" one.
+Instead of granting a lock until further notice, the server grants it for a fixed duration—say, 10 seconds. If the holder crashes or disconnects, the server waits for the timer to expire and hands the lease to someone else. Permanent deadlocks become bounded downtime.
 
-## Phase 2: Time as an Ally (Leases, 1989)
+Notice what leases *don't* need: perfectly synchronized wall clocks across machines. They only rely on bounded clock drift—the assumption that one node's clock doesn't run dramatically faster or slower than the server's.
 
-To solve the dead-client problem, computer scientists Cary Gray and David Cheriton published a landmark SOSP paper in 1989 introducing the concept of a lease. Their paper used leases to keep cached files consistent between a file server and its clients. The same idea works for locks and leadership.
+## 3. The pause problem
 
-**The Breakthrough:** Instead of an indefinite lock, the lock server grants a time-bounded privilege: "You are the leader for the next 10 seconds."
+Leases handle crashes, but they rely on a fragile assumption: that the holder stops acting the moment its lease expires. Real processes don't always cooperate. Stop-the-world GC pauses, VM live migrations, kernel swapping, or stalled network queues can freeze a node without killing it.
 
-**How it Worked:** If the client dies or gets disconnected, the lock server simply waits out the 10-second timer and automatically reclaims the lock. Deadlocks were replaced by a predictable, bounded waiting period.
+A typical sequence looks like this:
 
-**The Insight:** This innovation didn't require perfectly synchronized wall-clock time across the globe; it only relied on bounded clock drift—an assumption that hardware clocks don't speed up or slow down infinitely relative to one another.
+1. Node A acquires a 10-second lease.
+2. Node A hits a 15-second GC pause. Its threads stop; it has no idea time passed.
+3. The lease expires, and the coordination service gives the lease to Node B.
+4. Node B starts serving traffic and writing to shared storage.
+5. Node A resumes mid-request, still convinced it holds the lease, and writes straight over Node B's state.
 
-## Phase 3: The Ghost in the Machine (The Pause Anomaly)
+Checking *"is my lease still valid?"* right before calling the storage layer doesn't fix this. The pause can happen *between* the check and the write—a classic time-of-check to time-of-use race. As Martin Kleppmann documents in *Designing Data-Intensive Applications*, systems like Apache HBase ran into this exact bug before adding stronger guards.
 
-Leases solved crashes, but distributed systems soon ran into a subtler, terrifying enemy: the zombie process.
+## 4. Hardware fencing (STONITH)
 
-**The Flaw:** A lease only keeps you safe if the leader stops acting the moment its lease expires. But modern software runs in environments with garbage collection (GC) stop-the-world pauses, virtual machine live-migrations, kernel swapping, or sudden network partition queues.
+High-availability clusters solved the paused-node problem before software fencing became common, using **STONITH** ("Shoot The Other Node In The Head").
 
-**The Scenario:**
+When a new leader takes over, it cuts the old node off physically—power-cycling it through a remote management card (IPMI/iDRAC) or revoking its storage access with SCSI persistent reservations. A node that's powered off or fenced from the SAN genuinely cannot issue another write.
 
-1. Leader A holds a 10-second lease.
-2. Leader A hits a heavy 15-second GC pause. Its CPU freezes; it has no idea time is passing.
-3. The 10-second lease expires. The coordination service gives the lease to Leader B.
-4. Leader B starts writing new data and making critical decisions.
-5. Leader A wakes up from its GC pause, completely unaware it has been replaced, and executes a write to the shared storage as if it were still the leader.
+STONITH works, and it hasn't disappeared: Pacemaker-based HA clusters still depend on it, and Red Hat [does not support](https://access.redhat.com/node/109603) running Pacemaker with `stonith-enabled=false`. The limitation is operational. It requires dedicated fencing hardware for every node, which rules it out in environments where you don't control the underlying machines.
 
-**The Time-of-Check to Time-of-Use Bug:** Checking "Is my lease still valid?" right before a network call doesn't protect you, because a pause can strike between the check and the actual write. This wasn't just theoretical; as noted in Martin Kleppmann’s Designing Data-Intensive Applications, real-world distributed stores like Apache HBase suffered from precisely this anomaly before proper safeguards were put in place.
+## 5. Monotonic fencing tokens
 
-## Phase 4: Brute-Force Hardware Fencing (STONITH)
+Modern coordination services—ZooKeeper, Chubby, etcd—solve the same problem in software with **fencing tokens**.
 
-Before software guardrails became standard, High Availability (HA) clusters solved the zombie problem with hardware-level violence: STONITH ("Shoot The Other Node In The Head").
+Every time the coordination service grants a lock or lease, it hands out a strictly increasing number (a transaction ID, `zxid`, or epoch). If Node A received token `5` and stalled, and Node B later takes over with token `6`, every write request carries its holder's token.
 
-**The Approach:** When a new leader takes over, it physically power-cycles the old node using remote management cards (IPMI/iDRAC) or cuts off its access to the storage area network (SAN) using SCSI persistent reservations or I/O fencing.
+The storage layer keeps track of the highest token it has accepted. When Node A wakes up and sends a write tagged with token `5`, the storage layer has already seen `6` and rejects the write on the spot.
 
-**Why it Evolved:** It successfully prevented split-brain corruption by ensuring the old node literally could not write anything anywhere.
+That splits the responsibility cleanly:
 
-**The Drawback:** It needs a fencing device for every node, such as a management card, a power switch or storage that can cut a node off. So it only works on machines you control.
+- **The lease** decides who *should* be acting (liveness).
+- **The fencing token** ensures a stale holder *can't* corrupt state if it wakes up anyway (safety).
 
-**Still in Use:** STONITH did not go away. HA clusters built on Pacemaker depend on it today, and Red Hat [does not support](https://access.redhat.com/node/109603) a Pacemaker cluster that runs with `stonith-enabled=false`.
+The one catch is non-negotiable: **the storage layer has to enforce the token.** If a client talks to a service that doesn't check and reject older tokens, the stale write still lands and you're right back to the pause problem.
 
-## Phase 5: Elegant Software Fencing (Monotonic Fencing Tokens)
-
-Modern distributed coordination systems—like Apache ZooKeeper, Google Chubby, and etcd—added an elegant software alternative to hardware executioners: fencing tokens.
-
-**The Mechanism:** Every time a lease or lock is granted, the coordination service increments a monotonic counter (e.g., transaction ID, zxid, or epoch number). If Node A held lease #5 and got paused, and Node B takes over as lease #6, every write request carries that token number.
-
-**The Storage Check:** The storage engine or database maintains a record of the highest fencing token it has ever successfully processed. When a write arrives with token #5 while the storage has already seen #6, it instantly rejects it.
-
-**The Division of Labor:**
-
-- The lease decides who should be acting.
-- The fencing token ensures that if a stale leader wakes up from a zombie state, the storage layer ignores it.
-
-**The Catch:** The token only works if the storage checks it on every write and rejects older tokens. If the storage cannot do this check, the stale write still goes through, and you are back to the problem of Phase 3.
-
-| Concept | What It Does | Primary Failure Mode It Solves |
-|---------|--------------|--------------------------------|
-| Plain Locks | Grants exclusive access until released. | Two nodes using the same resource at the same time. |
-| Leases | Grants exclusive access for a fixed time window. | A crashed holder keeping the lock forever. |
-| Fencing Tokens | Attaches an increasing sequence number to every write. | Zombie/paused leaders writing stale data (split-brain). |
+| Mechanism | What it does | Failure mode it solves |
+|-----------|--------------|------------------------|
+| Plain locks | Grants exclusive access until released | Concurrent access by two nodes |
+| Leases | Grants exclusive access for a fixed window | A crashed holder blocking everyone forever |
+| Fencing tokens | Attaches an increasing number to every write | A paused/stale leader overwriting the current leader |
 
 ## Read the originals
 
 1. [Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency](https://doi.org/10.1145/74850.74870), Gray and Cheriton, 1989. The paper that introduced leases.
-2. *The Chubby Lock Service for Loosely-Coupled Distributed Systems*, Burrows, 2006. Describes sequencers, which are Chubby's fencing tokens.
-3. [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), Kleppmann, 2016. The pause problem and fencing tokens, step by step.
+2. *The Chubby Lock Service for Loosely-Coupled Distributed Systems*, Burrows, 2006. Covers sequencers, Chubby's version of fencing tokens.
+3. [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), Kleppmann, 2016. Walks through the pause anomaly and fencing tokens step by step.

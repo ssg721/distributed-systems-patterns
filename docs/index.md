@@ -8,14 +8,14 @@ hide:
 
 <div class="dsp-hero__text" markdown>
 
-<p class="dsp-eyebrow">A practical guide · free and open source</p>
+<p class="dsp-eyebrow">Open-source engineering notes</p>
 
 # Distributed Systems Patterns
 
-<p class="dsp-lead">Learn the patterns behind distributed systems by watching simple designs break, one failure at a time.</p>
+<p class="dsp-lead">Understand the core patterns behind distributed systems by starting with simple designs, watching where they fail, and working out the fix.</p>
 
-[Start with consensus :lucide-arrow-right:](01-coordination-and-consistency/01-consensus/01-evolution.md){ .md-button .md-button--primary }
-[Why this guide](#why){ .md-button }
+[Start reading :lucide-arrow-right:](01-coordination-and-consistency/01-consensus/01-evolution.md){ .md-button .md-button--primary }
+[Browse roadmap](#roadmap){ .md-button }
 
 </div>
 
@@ -44,11 +44,9 @@ hide:
 
 </div>
 
-## Why this guide { #why }
+<p class="dsp-section-lead">In most system design material, patterns like consensus, sharding, and rate limiting show up as finished diagrams. You see the end result, not the bugs and dead ends that forced engineers to build them that way.</p>
 
-<p class="dsp-section-lead">When you study system design today, patterns like consensus, sharding and rate limiting look like clean, elegant lines of code in a textbook. It is easy to take them for granted, assuming engineers designed them perfectly from day one.</p>
-
-<p class="dsp-section-lead">In reality, these patterns were forged through years of painful production outages, double payments, and silent data corruption. Understanding why they evolved the way they did is one of the best ways to train your engineering intuition for distributed systems.</p>
+<p class="dsp-section-lead">None of these ideas were invented cleanly on a whiteboard. They exist because simpler designs kept losing writes, double-charging customers, or silently diverging under partial failure. Walking through those failures is the fastest way to actually remember how the patterns work.</p>
 
 <div class="dsp-compare" markdown>
 
@@ -56,9 +54,9 @@ hide:
 
 <p class="dsp-compare__label">The usual way</p>
 
-Take one problem, like "Design WhatsApp" or "Design Uber", and solve it from start to end.
+Pick an app — "Design WhatsApp", "Design Uber" — and walk through it end to end.
 
-This is good practice. But there are hundreds of such problems, and nobody can remember the full solution for each one.
+Useful practice, but there are hundreds of prompts, and memorizing full architectures doesn't transfer well when the next problem looks slightly different.
 
 </div>
 
@@ -66,47 +64,31 @@ This is good practice. But there are hundreds of such problems, and nobody can r
 
 <p class="dsp-compare__label">The approach here</p>
 
-Take one **hard problem** that many apps share, and understand it properly: why it is hard, which pattern solves it, and which well-known software uses that pattern.
+Focus on the recurring **hard problems** underneath those architectures. Understand why naive designs fail, how the pattern fixes them, and where real systems use it in practice.
 
-Learn it once, and use it in every app you build.
-
-</div>
+Once you recognize the problem, it transfers to whatever you're designing next.
 
 </div>
 
-### Every app has only a few hard parts
+</div>
 
-Look closely at any real design and you will notice something. Most of the application is straightforward: APIs, screens, tables in a database, a few background jobs. Only a few parts are really hard, and those parts decide whether the system works or fails.
+### Every system has only a few hard parts
 
-These hard parts are not special to your app. The same problems come up again and again, in apps that look nothing like each other:
+Most of a real system is routine engineering: APIs, schemas, background workers, CRUD screens. Only a handful of problems are genuinely hard, and those are usually the ones that determine whether the system survives production. They also repeat across products that look nothing alike—payments, schedulers, databases, API gateways, and collaborative editors all run into the same underlying failure modes.
 
-| Where you see it | The hard part | The pattern | Who uses it |
-|------------------|---------------|-------------|-------------|
-| A UPI payment | You tap **Pay** twice. The money must move once. | Idempotency keys | Stripe |
-| A job scheduler | Two servers both think they are the leader. The billing job runs twice. | [Consensus](01-coordination-and-consistency/01-consensus/01-evolution.md), [leases](01-coordination-and-consistency/02-leases-and-fencing/01-evolution.md) | etcd, ZooKeeper, Kafka |
-| A food delivery order | The payment succeeded, then the restaurant rejected the order. Now undo the payment. | Sagas, transactional outbox | Temporal, Debezium |
-| A public API | One client sends too many requests. Everyone else slows down. | Rate limiting | Envoy, NGINX |
-| An app with crores of users | The data no longer fits on one machine. | Sharding, consistent hashing | Cassandra, DynamoDB |
-| A cab app | Out of lakhs of drivers, find the five nearest to you. | Geohashes, quadtrees | Redis, Google S2 |
-| A shared document | Two people type on the same line at the same moment. | CRDTs, operational transformation | Google Docs, Yjs, Automerge |
+Most topics follow a loose structure—we adapt it whenever a subject calls for something different:
 
-So this guide does one thing: it **collects these hard pieces in one place**. For each piece, you learn three things:
+1. **The problem.** What actually breaks, and why the obvious fixes don't hold up.
+2. **The software.** Which production systems solve this, and where the pattern sits inside them — so you know what to reach for instead of rebuilding it.
+3. **The reuse.** How to recognize the same constraint in your own designs.
 
-1. **The problem.** What goes wrong, and why the simple fixes do not work.
-2. **The software.** Which well-known systems use this piece, and how. Once you know this, you can pick the right tool instead of building it yourself.
-3. **The reuse.** How to apply the same piece in your own designs.
+### Before you start
 
-### How to use this guide
-
-- **Read for the problem, not for the app.** The bank transfer or job scheduler in a lesson is only an example. Remember the problem; it will come back in a different app.
-- **Note which software uses each piece.** Next time you see etcd, Kafka or Redis in an architecture, you will know exactly what job it is doing there.
-- **When you face a new design, split it first.** Separate the straightforward parts from the hard parts. For each hard part, ask: "Which piece from this guide solves this?" Often, the answer is one of the pieces on the roadmap below.
-
-You don't need to be an expert. If you have built a backend service and used a database, you have everything you need to start.
+If you've built a backend service and worked with a relational database, you have the context you need. The topics don't require reading strictly in order, though Part 1 (especially consensus) gives useful context for everything that follows.
 
 ## The roadmap { #roadmap }
 
-<p class="dsp-section-lead">Six parts. Each one starts from a single question that every distributed system has to answer.</p>
+<p class="dsp-section-lead">Six areas, ordered roughly from low-level coordination up to user-facing collaboration.</p>
 
 <div class="dsp-parts" markdown>
 
@@ -116,7 +98,7 @@ You don't need to be an expert. If you have built a backend service and used a d
 
 ### [Coordination and consistency](01-coordination-and-consistency/README.md)
 
-How do several machines act like one correct machine, when any of them can crash and the network can lose or delay messages?
+Keeping multiple machines in agreement when nodes crash and the network drops, delays, or reorders messages.
 
 <p class="dsp-chips" markdown="span">[Consensus](01-coordination-and-consistency/01-consensus/01-evolution.md){ .dsp-chip .dsp-chip--done } [Leases and fencing tokens](01-coordination-and-consistency/02-leases-and-fencing/01-evolution.md){ .dsp-chip .dsp-chip--next } <span class="dsp-chip">Quorum reads and writes</span> <span class="dsp-chip">Logical clocks</span> <span class="dsp-chip">Two-phase commit vs sagas</span> <span class="dsp-chip">Transactional outbox and CDC</span> <span class="dsp-chip">Idempotency keys</span></p>
 
@@ -128,7 +110,7 @@ How do several machines act like one correct machine, when any of them can crash
 
 ### Data distribution and storage
 
-How do you spread data across machines, keep extra copies, and still find any record quickly?
+Splitting data across machines, replicating it safely, and laying it out on disk so reads and writes stay fast.
 
 <p class="dsp-chips" markdown="span"><span class="dsp-chip">Consistent hashing</span> <span class="dsp-chip">Sharding</span> <span class="dsp-chip">Replication models</span> <span class="dsp-chip">LSM trees vs B-trees</span> <span class="dsp-chip">Event sourcing</span> <span class="dsp-chip">Unique ID generation</span></p>
 
@@ -140,7 +122,7 @@ How do you spread data across machines, keep extra copies, and still find any re
 
 ### Probabilistic and specialized data structures
 
-How do you answer one specific question about huge data, quickly and in very little memory? Sometimes "almost exact" is good enough.
+Trading exactness for memory and speed when answering narrow questions at scale.
 
 <p class="dsp-chips" markdown="span"><span class="dsp-chip">Bloom filters</span> <span class="dsp-chip">HyperLogLog</span> <span class="dsp-chip">Count-Min Sketch</span> <span class="dsp-chip">Merkle trees</span> <span class="dsp-chip">Geohashes and quadtrees</span> <span class="dsp-chip">Inverted indexes</span></p>
 
@@ -152,7 +134,7 @@ How do you answer one specific question about huge data, quickly and in very lit
 
 ### Reliability and traffic control
 
-How do you stop one slow or overloaded component from taking the whole system down with it?
+Keeping a slow dependency or a traffic spike from triggering a cascading outage.
 
 <p class="dsp-chips" markdown="span"><span class="dsp-chip">Rate limiting</span> <span class="dsp-chip">Circuit breakers and retries</span> <span class="dsp-chip">Backpressure</span> <span class="dsp-chip">Gossip</span> <span class="dsp-chip">Caching</span></p>
 
@@ -164,7 +146,7 @@ How do you stop one slow or overloaded component from taking the whole system do
 
 ### Real-time and messaging
 
-How do you get events to the right place, quickly, without losing any, and without acting on one twice?
+Moving events across services with low latency, clear delivery guarantees, and proper failure handling.
 
 <p class="dsp-chips" markdown="span"><span class="dsp-chip">Fan-out</span> <span class="dsp-chip">WebSockets and SSE</span> <span class="dsp-chip">Queues and dead-letter queues</span> <span class="dsp-chip">Delayed jobs</span></p>
 
@@ -176,7 +158,7 @@ How do you get events to the right place, quickly, without losing any, and witho
 
 ### Collaboration
 
-How can many people edit the same document at once, even offline, and still end up with the same result?
+Merging concurrent edits across clients—including offline edits—without losing work or diverging.
 
 <p class="dsp-chips" markdown="span"><span class="dsp-chip">CRDTs vs operational transformation</span></p>
 
@@ -188,9 +170,9 @@ How can many people edit the same document at once, even offline, and still end 
 
 <div class="dsp-cta" markdown>
 
-**New here?** The consensus history is the best place to start.
+Consensus is the best starting point—most of the later patterns either build on it or work around it.
 
-[Start reading :lucide-arrow-right:](01-coordination-and-consistency/01-consensus/01-evolution.md){ .md-button .md-button--primary }
+[Start with consensus :lucide-arrow-right:](01-coordination-and-consistency/01-consensus/01-evolution.md){ .md-button .md-button--primary }
 [:fontawesome-brands-github: View on GitHub](https://github.com/ssg721/distributed-systems-patterns){ .md-button }
 
 </div>

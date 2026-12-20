@@ -1,84 +1,121 @@
 # How consensus evolved: Paxos, PBFT, Raft
 
-> **how do several machines agree on one thing when some of them may fail?** Each protocol on this page is an answer to a version of that question.
+> **How do several machines agree on one value when some of them may fail?** Each protocol on this page answers a slightly different version of that question.
 
-You don't need to know any of these algorithms to read this page. The goal is the shape of the story: which problem each protocol solved, what it left unsolved, and where you will find it running today. When you want to see *why* any of this is needed, built up from a single bank transfer, read [Why consensus?](02-why-consensus.md).
+You don't need to know any of these algorithms beforehand. This page gives you the arc of how they evolved: what problem each protocol solved, what it left open, and where it shows up in real systems today. If you'd rather build the intuition from a concrete bank-transfer example first, read [Why consensus?](02-why-consensus.md).
 
-## The story at a glance
+## The timeline at a glance
 
 | Year | What happened | The question it answered |
 |------|---------------|--------------------------|
 | 1989–98 | **Paxos** is written, ignored, then published | How do we agree safely when machines crash? |
 | 1999 | **PBFT** | How do we agree when machines can lie, fast enough to use? |
-| 2006–11 | Chubby, *Paxos Made Live*, ZooKeeper | What does it take to run this in production? |
-| 2014 | **Raft** | Can consensus be easy to understand and build? |
-| 2014–19 | Tendermint, HotStuff | Can Byzantine agreement scale to blockchains? |
+| 2006–11 | Chubby, *Paxos Made Live*, ZooKeeper | What does it take to actually run this in production? |
+| 2014 | **Raft** | Can consensus be straightforward to understand and implement? |
+| 2014–19 | Tendermint, HotStuff | Can Byzantine agreement scale for blockchains? |
 
 
 ## Paxos: the safe core (1989–2001)
 
 ### The question
 
-Machines crash and restart, and messages get lost, delayed or duplicated, but nobody lies. Can a group still agree on a value, and never contradict itself, no matter how badly timed the failures are?
+Machines crash and restart; messages get lost, delayed, or duplicated; nobody lies. Can a group still agree on a single value and never contradict itself, no matter how badly timed the failures are?
 
-1. **The Echo File System**: In the late 1980s, researchers at Digital Equipment Corporation’s (DEC) Systems Research Center were building a fault-tolerant file system called Echo. They claimed they had designed a protocol that could maintain consistency through arbitrary non-Byzantine failures (Crash Faults or Fail-Stop/Fail-Recovery failures) as long as a majority of processors were working. Leslie Lamport set out to prove them wrong by showing that reaching consensus reliably in an asynchronous network was fundamentally impossible—only to accidentally discover a protocol that made it possible instead.
-2. **The Fictional Greek Island**: Amused (and perhaps slightly frustrated) by how difficult it was for other engineers to understand distributed consensus, Lamport wrote the algorithm up as an elaborate archaeological spoof. He framed it as a historical paper detailing the parliamentary system of an imaginary Greek island called Paxos, where legislators wandered in and out of the chamber ("peripatetic propensity") and communicated only via unreliable messengers.
-3. **The Publication Delay**: He submitted the paper in 1990. Reviewers found the Greek legislative allegory baffling and refused to accept it unless he removed the fiction. Lamport refused to change the story, so the paper sat in limbo for years, eventually getting published as "The Part-Time Parliament" in 1998 (though it had circulated internally as a DEC report since 1989).
-4. **Paxos Made Simple**: Because people still struggled to cut through the Greek island metaphor to understand the raw computer science, Lamport finally yielded years later and published "Paxos Made Simple" in 2001, stripping away all the legislators, ledgers, and island lore to explain the algorithm plainly.
+### How it happened
 
-### The idea in plain words
+In the late 1980s, researchers at DEC's Systems Research Center built a fault-tolerant file system called Echo. They claimed their protocol stayed consistent through arbitrary crash failures as long as a majority of nodes stayed up. Leslie Lamport tried to prove them wrong by showing that consensus in an asynchronous network couldn't work—and ended up discovering a protocol that did.
 
-1. **The Core Idea: Agreement Without a Boss**
+Lamport then wrote it up as a fictional archaeology paper about the parliament of an imaginary Greek island called Paxos, where legislators wandered in and out of the chamber and passed notes through unreliable messengers. He submitted it in 1990; reviewers found the allegory baffling and asked him to strip out the fiction. Lamport refused, so the paper sat unpublished until 1998 (though it circulated internally as a DEC tech report from 1989).
 
-    Imagine a group of friends trying to decide on a restaurant for dinner. Anyone can suggest a place, but they need a foolproof way to make sure everyone agrees on one choice, even if people are texting at different times, losing cell service, or trying to change the plan. That is what Paxos solves.
+When engineers still struggled to extract the actual algorithm from *The Part-Time Parliament*, Lamport gave in and published *Paxos Made Simple* in 2001—no legislators, no island, just the protocol.
 
-2. **The Two Phases**
+### How it actually works
 
-    Every time Paxos wants to agree on a single decision (or "slot" in a log), it uses a two-step process:
+Paxos splits the job into two logical roles (in practice, the same machines usually play both):
 
-    **Step 1: The "Prepare" Phase (Checking the Room)**
+- **Acceptors** are the cluster nodes that store and vote on values—here, `N1`, `N2`, and `N3`.
+- **Proposers** are the coordinators trying to get a value chosen on behalf of a client. For example, two app servers or leader candidates, `P1` and `P2`, each receive a client request and try to write their value into the same **slot** (one numbered position in a log, like entry `#1`: `"A sends ₹100 to B"`). Here, `P1` wants `X` and `P2` wants `Y`.
 
-    A proposer steps up and shouts: "I want to pitch an idea using Proposal #5. Everyone promise me you won't accept any older proposals, and tell me if you already agreed to anything else!"
+**Why one round fails**
 
-    If a majority of people agree to this, the proposer has successfully taken control.
+Suppose both proposers simply send their value and declare victory on 2 votes (a majority).
 
-    **Step 2: The "Accept" Phase (Locking It In)**
+1. `P1` reaches `N1` and `N2` → both record `X`. `X` has a majority, so `P1` considers it **chosen**.
+2. A moment later, `P2` reaches `N2` and `N3` → both overwrite their slot with `Y`. `Y` also has a majority, so `P2` considers it **chosen**.
 
-    The Golden Rule: If anyone in that majority tells the proposer, "Hey, we already accepted Proposal #3 earlier," the proposer is not allowed to push its own new idea anymore. It must take Proposal #3 and push that instead.
+Now the cluster has contradicted itself. `P1` thinks the answer is `X`; `P2` thinks it's `Y`.
 
-    If nobody accepted anything yet, the proposer can push its own idea. Once a majority votes "Yes" to accept it, the decision is officially locked in (chosen).
+**How proposers number their attempts without coordinating**
 
-3. **Why Does It Never Fail? (The Magic of Majorities)**
+Every proposal needs a unique number `n` so acceptors can compare "newer" vs. "older". If proposers had to coordinate just to pick the next number, we'd be back to square one.
 
-    The safety of Paxos relies entirely on math and overlapping groups:
+They don't. Instead, **each proposer gets its own disjoint set of numbers** by pairing a local counter with its unique ID: `(counter, node_id)`. For example, with 2 proposers, `P1` uses `(1, 1), (2, 1), (3, 1)...` (or simply odd numbers `1, 3, 5...`) and `P2` uses `(1, 2), (2, 2), (3, 2)...` (even numbers `2, 4, 6...`).
 
-    Overlapping Majorities: If you have 5 people, a majority is 3. Any two groups of 3 people will always share at least one overlapping person.
+- Two proposers can **never** pick the same number.
+- Numbers don't need to be consecutive (`1` can be followed by `4` or `100`—gaps don't matter at all).
+- If a proposer tries `n = 1` and an acceptor rejects it because it already saw `n = 6`, the acceptor replies with `6`. The proposer simply bumps its counter above `6` and tries again.
 
-    Because of this overlap, any new proposer is guaranteed to bump into someone who already knows what the previous proposer did. That shared person acts as a bridge, ensuring a new leader can never accidentally overwrite a decision that was already made.
+**The two rules that make it safe**
 
-4. **Moving From One Decision to a Whole Log (Multi-Paxos)**
+With unique proposal numbers in place, Paxos prevents overwrites using two rules across two rounds:
 
-    Basic Paxos only solves one decision at a time. Doing Phase 1 (the Prepare step) for every single transaction would be painfully slow.
+1. **Before proposing a value, ask a majority what they already accepted** (*Prepare*).
+   If *any* node in that majority has already accepted a value, **you must drop your own value and propose the one with the highest proposal number you heard back.**
+2. **Make that same majority promise to ignore any older proposal `< n`.**
+   Otherwise, a delayed message from `P1` could slip in *after* `P2` checked and change the outcome behind `P2`'s back.
 
-    Multi-Paxos fixes this by electing a stable leader:
+Now replay the race with those two rules:
 
-    - The leader runs Phase 1 just once to take charge.
-    - After that, for every new piece of data or transaction that comes in, it skips Phase 1 entirely and instantly jumps to Phase 2 (a quick single round-trip vote).
+```mermaid
+sequenceDiagram
+    participant P1 as P1 (wants X, n=1)
+    participant N1
+    participant N2
+    participant N3
+    participant P2 as P2 (wants Y, n=2)
+    P1->>N1: Prepare(1)
+    P1->>N2: Prepare(1)
+    N1-->>P1: promise (nothing yet)
+    N2-->>P1: promise (nothing yet)
+    P1->>N1: Accept(1, X)
+    P1->>N2: Accept(1, X)
+    Note over N1,N2: X is chosen (majority: N1, N2)
+    P2->>N2: Prepare(2)
+    P2->>N3: Prepare(2)
+    N2-->>P2: promise (already accepted 1: X)
+    N3-->>P2: promise (nothing yet)
+    Note over P2: Must drop Y and adopt X!
+    P2->>N2: Accept(2, X)
+    P2->>N3: Accept(2, X)
+    Note over N1,N3: All 3 agree on X
+```
+
+`P2` didn't have to talk to `N1` at all. Because any two majorities out of 3 share at least one node (`N2` here), `P2` is **mathematically guaranteed** to hit someone who already saw `X`—and Rule 1 forces `P2` to carry `X` forward instead of overwriting it.
+
+**Wait—then what happens to `Y`?**
+
+Basic Paxos decides **one slot forever**. Once `X` is chosen for **slot 1**, no proposal number—even `n = 1,000,000`—is ever allowed to overwrite slot 1 with `Y`. Instead, `P2` finishes helping slot 1 converge on `X`, and then retries `Y` in **slot 2** (a fresh, independent instance of Paxos). Each entry in a replicated log is its own Paxos instance.
+
+*(What if `P2`'s `Prepare(2)` reached `N2` *before* `P1`'s `Accept(1, X)` arrived? Then Rule 2 kicks in: `N2` already promised to ignore anything `< 2`, so it rejects `P1`'s late `Accept(1, X)`. `X` was never chosen, and `P2` safely locks in `Y`.)*
+
+**From one value to a whole log (Multi-Paxos)**
+
+Running `Prepare` + `Accept` for every single write costs two round trips. Multi-Paxos keeps a stable leader: the leader runs `Prepare` **once** to claim authority over the log, then skips straight to `Accept` for every incoming write—one round trip in the steady state.
 
 ### What it got right
 
-Safety never depends on timing. Several proposers can collide, messages can arrive in any order, and nodes can crash at the worst possible moment, and Paxos will still never choose two different values. Collisions only slow it down: two proposers can keep outbidding each other with higher ballots. That's a liveness problem, and it's solved in practice by having a single leader.
+Safety never depends on timing. Proposers can collide, messages can arrive out of order, and nodes can crash mid-round, yet Paxos will still never choose two different values. Contention only hurts liveness (two proposers endlessly outbidding each other with higher numbers), which production systems avoid by keeping a single stable leader.
 
 ### What it left open
 
-The paper described how to agree on *one value*. Everything a production system needs, such as the log, how to pick and replace the leader, adding or removing machines, snapshots, and how clients retry, was left to implementers. Each team filled those gaps differently, which is the problem Raft later set out to fix.
+The paper solved agreement on *one value*. Everything else a real system needs—replicating a log, electing and replacing a leader, changing cluster membership, taking snapshots, handling client retries—was left to whoever implemented it. Every team filled those gaps differently.
 
 ### Where you find it
 
-Researchers at DEC used Paxos in the Petal storage system and Frangipani file system. Google built its Chubby lock service, Megastore and Spanner on it. Amazon DynamoDB runs Multi-Paxos inside every partition, and Apache Cassandra uses Paxos for its lightweight transactions.
+DEC used Paxos in Petal and Frangipani. Google built Chubby, Megastore, and Spanner on it. Amazon DynamoDB runs Multi-Paxos inside every partition, and Apache Cassandra uses Paxos for lightweight transactions.
 
 !!! info "The protocol that got there first: Viewstamped Replication"
-    In 1988, a year before Paxos was first written up, Brian Oki and Barbara Liskov at MIT published **Viewstamped Replication (VR)**. It was described as a primary-backup system: a primary runs requests and backups follow it, and time is divided into numbered *views*, each with one primary. When a primary fails, a view change picks a new one. At its core is essentially the same agreement idea as Paxos, discovered independently. Paxos became the famous name, but VR is the closest ancestor of Raft, and Liskov's later work on Byzantine faults, PBFT, grew directly out of it.
+    In 1988, a year before Paxos was written up, Brian Oki and Barbara Liskov at MIT published **Viewstamped Replication (VR)**. It was framed as a primary-backup system: a primary executes requests, backups follow it, and time is split into numbered *views*, each with one primary. When a primary fails, a view change picks a new one. Under the hood it solves essentially the same problem as Paxos, discovered independently. Paxos got the fame, but VR is the closer ancestor of Raft, and Liskov's later work on Byzantine faults (PBFT) grew directly out of it.
 
 ---
 
@@ -86,33 +123,33 @@ Researchers at DEC used Paxos in the Petal storage system and Frangipani file sy
 
 ### The question
 
-Paxos assumes a faulty machine stops or stalls. But machines can also misbehave: a bug sends wrong data, corrupted memory flips a value, an attacker takes over a node. A machine that sends *different* answers to different peers is called **Byzantine**. Solutions to the Byzantine Generals problem existed, but they either assumed messages arrive within known time limits, which an attacker can easily break, or were far too slow to use.
+Paxos assumes a faulty node stops or stalls. What if it misbehaves instead—a bug sends corrupted data, a bit flips in memory, or an attacker takes over a machine and sends *different* answers to different peers? That's a **Byzantine** fault. Earlier solutions to the Byzantine Generals problem either relied on tight timing bounds (which an attacker can break) or were too slow for real workloads.
 
 ### The story
 
-In 1999, Miguel Castro and Barbara Liskov published **Practical Byzantine Fault Tolerance (PBFT)**. "Practical" was the point. It was the first Byzantine protocol that stays safe in an asynchronous network like the internet and is fast enough for real work. They built a Byzantine-tolerant version of the NFS file system with it and measured it at only about 3% slower than standard, unreplicated NFS.
+In 1999, Miguel Castro and Barbara Liskov published **Practical Byzantine Fault Tolerance (PBFT)**. "Practical" was the point: it was the first Byzantine protocol that stayed safe on an asynchronous network like the internet and ran fast enough to use. Their prototype, a Byzantine-tolerant version of NFS, was only about 3% slower than standard unreplicated NFS.
 
 ### Why it needs 3f + 1 machines
 
-Crash-tolerant protocols need `2f + 1` machines to survive `f` failures. PBFT needs `3f + 1`. Here's the intuition:
+Crash-tolerant protocols need `2f + 1` nodes to survive `f` failures. PBFT needs `3f + 1`:
 
-- With `n` machines and up to `f` faulty, you can only safely wait for `n − f` replies. The missing `f` might just be slow honest machines.
-- Among the replies you *did* get, up to `f` may come from liars.
-- For the honest replies to outnumber the liars, you need `n − f − f > f`, which gives **`n > 3f`**.
+- With `n` nodes and up to `f` faulty, you can only wait for `n − f` replies—the missing `f` might simply be slow honest nodes.
+- Among the `n − f` replies you *did* receive, up to `f` might come from lying nodes.
+- For honest replies to outnumber the liars, you need `n − f − f > f`, which simplifies to **`n > 3f`**.
 
-So tolerating one liar takes 4 machines, and tolerating two takes 7.
+Tolerating one liar takes 4 machines; tolerating two takes 7.
 
-### The idea in plain words
+### How it works
 
-PBFT follows the same pattern as VR. A **primary**, the leader of the current numbered view, assigns each request a sequence number. The replicas then go through three rounds of messages, *pre-prepare*, *prepare* and *commit*, and wait for `2f + 1` matching messages at each step. Any two groups of `2f + 1` out of `3f + 1` overlap in at least `f + 1` machines, so the overlap always includes at least one honest machine, the same majority-overlap trick as Paxos, scaled up for liars. If the primary is slow or caught lying, replicas run a **view change** to replace it. Messages are authenticated, so a liar can't pretend to be someone else.
+PBFT follows VR's structure. A **primary** (the leader of the current numbered view) assigns each request a sequence number. Replicas then run three rounds—*pre-prepare*, *prepare*, and *commit*—waiting for `2f + 1` matching messages at each stage. Any two subsets of `2f + 1` out of `3f + 1` overlap in at least `f + 1` nodes, so the overlap always contains at least one honest node. Messages are authenticated so a faulty node can't forge another's vote. If the primary stalls or gets caught contradicting itself, replicas run a **view change** to replace it.
 
 ### What it left open
 
-Every replica talks to every other replica, so messages grow with the square of the cluster size, and replacing a faulty primary costs even more. That's fine for 4 or 7 machines, but painful for hundreds. And most companies don't need it at all: machines inside your own datacenter are trusted, so the crash model is cheaper, needing fewer machines and fewer messages.
+Every replica broadcasts to every other replica, so message overhead grows as $O(n^2)$—and even worse during a view change. That's manageable at 4 or 7 nodes, painful at hundreds. More importantly, most companies don't need Byzantine tolerance at all: machines inside your own datacenter are trusted, so crash tolerance is cheaper in both hardware and latency.
 
 ### Where you find it
 
-PBFT's biggest impact came where trust really *is* split between organizations: blockchains. **Tendermint** (2014, now maintained as CometBFT) adapted PBFT-style voting to proof-of-stake chains such as Cosmos. **HotStuff** (2019) cut the communication so that it grows linearly with the cluster size even when the leader changes, and it became the basis of Facebook's Libra project (LibraBFT, later DiemBFT) and its successors such as Aptos. Bitcoin is a different branch altogether. It works with open, anonymous membership and reaches agreement probabilistically through proof of work, rather than through voting rounds.
+PBFT ended up mattering most where trust genuinely *is* split between organizations: blockchains. **Tendermint** (2014, now maintained as CometBFT) adapted PBFT-style voting to proof-of-stake chains like Cosmos. **HotStuff** (2019) reduced communication overhead to linear in cluster size even across leader changes, becoming the basis for Facebook's Libra project (LibraBFT, later DiemBFT) and successors like Aptos. Bitcoin took a completely different route: open, anonymous membership with probabilistic agreement via proof of work rather than voting rounds.
 
 ---
 
@@ -120,57 +157,56 @@ PBFT's biggest impact came where trust really *is* split between organizations: 
 
 ### The question
 
-Paxos was proven correct. Could teams actually ship it?
+Paxos was proven correct. Could teams actually build and operate it?
 
 ### The story
 
-In 2006, Google described **Chubby**, a lock service where a "cell" of five replicas uses Paxos to agree on its state. Google's file system (GFS) and Bigtable used Chubby to elect their masters. The next year, the Chubby team published ***Paxos Made Live***, a candid account of what it took. A page of pseudocode had turned into several thousand lines of C++. They had to handle disk corruption, master leases, changing group membership, snapshots, and a testing regime built to inject failures. Every gap the paper left open had to be filled with their own design, which they could no longer formally prove correct.
+In 2006, Google published **Chubby**, a lock service backed by a five-node Paxos cell that GFS and Bigtable relied on to elect their masters. The following year, the Chubby team published ***Paxos Made Live***, an unusually candid account of the gap between paper and production. A page of pseudocode had expanded into thousands of lines of C++. They had to solve disk corruption, master leases, dynamic membership changes, snapshots, and fault-injection testing—every one of them outside the original paper, and no longer covered by its formal proof.
 
-At Yahoo, the team building **ZooKeeper**, an open-source coordination service later used across the Hadoop ecosystem and by Kafka, chose not to use Paxos directly. They designed **Zab**, a primary-backup broadcast protocol organized around numbered *epochs*, that fit how ZooKeeper sends a stream of state changes from one primary.
+At Yahoo, the team building **ZooKeeper** (later used across Hadoop and by Kafka) skipped Paxos entirely and designed **Zab**, a primary-backup atomic broadcast protocol built around numbered *epochs*. It mapped more cleanly onto ZooKeeper's model of streaming state changes from a single primary.
 
 ### What it left open
 
-By the early 2010s, consensus was clearly essential infrastructure, but every serious implementation was a custom extension of a hard-to-read paper. It was difficult to teach, difficult to verify and easy to get subtly wrong.
+By the early 2010s, consensus was clearly load-bearing infrastructure, yet every serious implementation was a custom extension of a terse paper. It was hard to teach, hard to verify, and easy to get subtly wrong.
 
 ---
 
-## Raft: designing for understanding (2014)
+## Raft: designing for clarity (2014)
 
 ### The question
 
-Could a consensus algorithm be as safe and efficient as Multi-Paxos, but **easy to understand, and complete enough to build directly from the paper?**
+Could a consensus protocol match Multi-Paxos in safety and performance while being **understandable enough to implement directly from the paper**?
 
+At Stanford, Diego Ongaro and John Ousterhout made understandability their primary design criterion—an unusual move for a systems paper. *In Search of an Understandable Consensus Algorithm* won Best Paper at USENIX ATC 2014. They even measured the claim: in a study of 43 students who learned both algorithms, 33 answered questions about Raft more accurately than Paxos.
 
-At Stanford, Diego Ongaro and John Ousterhout made understandability the primary design goal, an unusual choice for an algorithms paper. Their paper, *In Search of an Understandable Consensus Algorithm*, won Best Paper at USENIX ATC 2014. They tested the claim directly. In a study with 43 students at two universities who learned both algorithms, 33 answered questions about Raft better than questions about Paxos.
+### How it differs
 
-### The idea in plain words
+Raft gives you the same guarantees as Multi-Paxos. The difference is structural:
 
-Raft provides the same guarantees as Multi-Paxos. The difference is in its structure:
+- **Clear decomposition.** The protocol splits cleanly into **leader election**, **log replication**, and **safety**, so you can reason about each piece separately.
+- **A strong leader.** Log entries only flow one way—from leader to followers.
+- **Fewer edge states.** Logs have no gaps. Time is divided into numbered **terms**, with at most one leader per term, and randomized election timeouts resolve split votes quickly.
+- **Complete spec.** The paper includes membership changes, log compaction, and client interaction—the exact gaps *Paxos Made Live* had to invent on its own.
 
-- **Decomposition.** The problem is split into three parts you can learn separately: **leader election**, **log replication**, and **safety**.
-- **A strong leader.** Log entries flow only from the leader to followers, never the other way.
-- **Fewer possible states.** Logs never have holes. Time is divided into numbered **terms**, with at most one leader per term. Elections use randomized timeouts so split votes resolve quickly.
-- **The whole system, not just the core.** The paper covers membership changes, log compaction and client interaction, the exact gaps *Paxos Made Live* had to fill in on its own.
-
-If you've read [Why consensus?](02-why-consensus.md), you've already met every core piece: majority commit, terms, the rule that you don't vote for a candidate with a less up-to-date log, and rejecting messages from an older term.
+If you've read [Why consensus?](02-why-consensus.md), you've already seen every core piece: majority commit, terms, rejecting votes for candidates with older logs, and dropping messages from stale terms.
 
 ### Where you find it
 
-Raft became the default choice for new systems. etcd adopted it even before the paper was published, and through etcd it runs every Kubernetes cluster. It's also in Consul and Vault, CockroachDB, TiKV and TiDB, ClickHouse Keeper, and Kafka, whose KRaft mode replaced ZooKeeper entirely in Kafka 4.0 (March 2025). MongoDB's replica-set elections use a protocol based on Raft.
+Raft became the default for new systems. etcd adopted it before the paper was even finalized, which means Raft runs under every Kubernetes cluster. It also powers Consul, Vault, CockroachDB, TiKV/TiDB, ClickHouse Keeper, and Kafka's KRaft mode (which fully replaced ZooKeeper in Kafka 4.0, March 2025). MongoDB's replica-set elections use a Raft-inspired protocol too.
 
 ### What it left open
 
-Raft didn't make consensus *safer*; it made it *buildable and teachable*. It also keeps the classic costs: all writes go through one leader, and every commit waits for a round trip to a majority. Large systems get around this by running thousands of small Raft groups side by side, as described in [Consensus in real systems](03-real-world-systems.md).
+Raft didn't make consensus *safer*; it made it *buildable*. The underlying tradeoffs remain: all writes go through a single leader, and every commit pays a majority round trip. Large databases work around that by sharding data into thousands of small Raft groups, covered in [Consensus in real systems](03-real-world-systems.md).
 
 ---
 
 ## Where it went next
 
-The family keeps growing along two branches.
+Work continues along two branches.
 
-**Crash-tolerant (trusted machines).** *EPaxos* (2013) removes the single leader, so any replica can commit commands that don't conflict. *Flexible Paxos* (2016) showed that the quorum used to elect a leader and the quorum used to replicate entries only need to overlap with *each other*, not every majority with every other, which lets you tune for faster writes or faster recovery. In production, the dominant trend is many small Raft or Paxos groups, one per shard.
+**Crash-tolerant (trusted machines).** *EPaxos* (2013) removes the single-leader bottleneck so any replica can commit non-conflicting commands. *Flexible Paxos* (2016) showed that election quorums and replication quorums only need to intersect *each other*, not every majority with every other—letting you trade recovery speed for faster writes. In practice, though, the dominant architecture is still many small Raft or Paxos groups, one per shard.
 
-**Byzantine-tolerant (untrusted machines).** This branch is mostly driven by blockchains: Tendermint and HotStuff, mentioned above, and newer protocols that pipeline rounds and rotate leaders frequently.
+**Byzantine-tolerant (untrusted machines).** Mostly driven by blockchains: Tendermint and HotStuff above, plus newer designs that pipeline rounds and rotate leaders frequently.
 
 ```mermaid
 flowchart LR
@@ -187,7 +223,7 @@ flowchart LR
     PBFT --> HS["HotStuff<br/>(2019)"]
 ```
 
-*The lines show the most direct influences, not every connection. Most of these protocols borrowed from several ancestors.*
+*Arrows show the most direct influences, not every lineage. Most protocols borrowed ideas from several predecessors.*
 
 ---
 
@@ -195,28 +231,28 @@ flowchart LR
 
 | | Fault model | Machines to survive `f` faults | Leader? | Known for | Where you'll meet it |
 |---|---|---|---|---|---|
-| **Paxos / Multi-Paxos** | Crash | `2f + 1` | Optional in Paxos; stable leader in Multi-Paxos | The first widely known safe core; hard to read | Chubby, Spanner, DynamoDB, Cassandra LWT |
-| **Viewstamped Replication** | Crash | `2f + 1` | Yes (primary per view) | Got there first; full system design | Mostly as Raft's ancestor |
+| **Paxos / Multi-Paxos** | Crash | `2f + 1` | Optional in Paxos; stable leader in Multi-Paxos | First widely known safe core; terse specification | Chubby, Spanner, DynamoDB, Cassandra LWT |
+| **Viewstamped Replication** | Crash | `2f + 1` | Yes (primary per view) | Published first; full system design | Mainly as Raft's ancestor |
 | **Zab** | Crash | `2f + 1` | Yes (per epoch) | Ordered stream of state changes from a primary | ZooKeeper |
-| **Raft** | Crash | `2f + 1` | Yes (per term) | Designed to be understood and built | etcd, Consul, CockroachDB, TiKV, Kafka |
+| **Raft** | Crash | `2f + 1` | Yes (per term) | Designed to be understood and implemented | etcd, Consul, CockroachDB, TiKV, Kafka |
 | **PBFT** | Byzantine | `3f + 1` | Yes (primary per view) | First practical Byzantine protocol | Research systems; ancestor of blockchain BFT |
-| **HotStuff** | Byzantine | `3f + 1` | Yes, rotating | Linear communication, even across leader changes | Diem/Aptos family of blockchains |
+| **HotStuff** | Byzantine | `3f + 1` | Yes, rotating | Linear communication across leader changes | Diem/Aptos family of blockchains |
 
 ---
 
 ## Three things to remember
 
-1. **Every protocol makes the same deal.** A 1985 proof known as FLP (Fischer, Lynch and Paterson) says agreement can't be guaranteed to finish, so every protocol is always safe and only makes progress when the network cooperates.
-2. **The big fork is crash versus lies.** If your machines are trusted, use a crash-tolerant protocol: `2f + 1` machines and majorities. If they aren't, you need Byzantine tolerance: `3f + 1` machines and two-thirds quorums, at a much higher cost.
-3. **Raft's contribution was understanding, not safety.** It made the ideas Paxos and VR proved buildable and teachable. That's why it's the one you'll meet most often.
+1. **Every protocol makes the same tradeoff.** The 1985 FLP impossibility result (Fischer, Lynch, and Paterson) proves that asynchronous consensus can't guarantee termination. So protocols guarantee safety unconditionally and make progress when the network behaves.
+2. **Crash vs. Byzantine is the big fork.** Trusted machines use crash-tolerant consensus (`2f + 1` nodes, simple majorities). Untrusted machines need Byzantine tolerance (`3f + 1` nodes, two-thirds quorums) at a much higher cost.
+3. **Raft's contribution was clarity, not safety.** It took the core ideas proven by Paxos and VR and organized them into something engineers could actually build from scratch.
 
 ---
 
 ## Read the originals
 
 1. [In Search of an Understandable Consensus Algorithm](https://raft.github.io/raft.pdf), Ongaro and Ousterhout, 2014.
-2. [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf), Lamport, 2001. Short, and much easier.
-3. *Paxos Made Live: An Engineering Perspective*, Chandra, Griesemer and Redstone, 2007. What production adds.
+2. [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf), Lamport, 2001. Short, and much easier to read than the original.
+3. *Paxos Made Live: An Engineering Perspective*, Chandra, Griesemer, and Redstone, 2007. What production actually adds.
 4. [Practical Byzantine Fault Tolerance](https://pmg.csail.mit.edu/papers/osdi99.pdf), Castro and Liskov, 1999.
 5. *Viewstamped Replication Revisited*, Liskov and Cowling, 2012. VR, rewritten clearly.
-6. *The Part-Time Parliament*, Lamport, 1998. The original, for the history.
+6. *The Part-Time Parliament*, Lamport, 1998. The original, mostly for historical context.

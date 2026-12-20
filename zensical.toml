@@ -1,7 +1,7 @@
 [project]
 site_name = "Distributed Systems Patterns"
 site_url = "https://ssg721.github.io/distributed-systems-patterns/"
-site_description = "Learn the patterns behind distributed systems by watching simple designs break, one failure at a time."
+site_description = "Core distributed systems patterns, derived from the failures that forced them into existence."
 repo_url = "https://github.com/ssg721/distributed-systems-patterns"
 repo_name = "ssg721/distributed-systems-patterns"
 edit_uri = "edit/main/docs/"
@@ -15,7 +15,7 @@ nav = [
     { "Overview" = "01-coordination-and-consistency/README.md" },
     { "Consensus" = [
       { "1. How consensus evolved" = "01-coordination-and-consistency/01-consensus/01-evolution.md" },
-      { "2. Why consensus? A story" = "01-coordination-and-consistency/01-consensus/02-why-consensus.md" },
+      { "2. Why consensus?" = "01-coordination-and-consistency/01-consensus/02-why-consensus.md" },
       { "3. Consensus in real systems" = "01-coordination-and-consistency/01-consensus/03-real-world-systems.md" },
     ]},
     { "Leases and fencing tokens" = [
