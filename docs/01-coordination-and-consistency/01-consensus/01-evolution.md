@@ -9,10 +9,24 @@ You don't need to know any of these algorithms beforehand. This page gives you t
 | Year | What happened | The question it answered |
 |------|---------------|--------------------------|
 | 1989–98 | **Paxos** is written, ignored, then published | How do we agree safely when machines crash? |
+| 1989 | **Leases** (Gray & Cheriton) | How do we grant exclusive ownership without permanent deadlocks? |
 | 1999 | **PBFT** | How do we agree when machines can lie, fast enough to use? |
 | 2006–11 | Chubby, *Paxos Made Live*, ZooKeeper | What does it take to actually run this in production? |
 | 2014 | **Raft** | Can consensus be straightforward to understand and implement? |
 | 2014–19 | Tendermint, HotStuff | Can Byzantine agreement scale for blockchains? |
+
+## The core mental model
+
+Every consensus protocol is built on **two core mechanisms** plus **solutions to three recurring problems**:
+
+1. **Quorums (overlapping majorities).** Once you replicate state across multiple machines to survive failures, a network partition can split the cluster. Requiring a majority (`2f + 1` nodes to survive `f` crashes) ensures at most one side of a partition can elect a leader or commit writes—because any two majorities overlap in at least one node.
+2. **Fencing tokens (monotonic numbers).** Quorums alone don't stop a paused or partitioned old leader from waking up and firing off stale writes. Protocols attach a monotonically increasing number (a *ballot*, *term*, *view*, or *epoch*) to every leadership round and write so followers and storage reject anything from an older leader.
+
+With those two in place, every protocol still has to solve three more problems:
+
+- **Safe state handoff.** A node with stale data must not become leader and overwrite committed writes. Protocols enforce this during handoff—either by forcing a new proposer to adopt the highest already-accepted value (Paxos), or by rejecting votes for candidates whose logs are behind (Raft).
+- **Liveness (avoiding infinite loops).** Two proposers or candidates can keep outbidding each other forever, stalling progress. Protocols separate safety from liveness and use a stable leader plus randomized timeouts to break ties and keep moving.
+- **Handling liars (Byzantine faults).** Paxos and Raft assume nodes only crash or pause. When compromised or buggy nodes can send conflicting answers to different peers, protocols like PBFT, Tendermint, and HotStuff raise the cluster requirement from `2f + 1` to `3f + 1` and authenticate messages.
 
 
 ## Paxos: the safe core (1989–2001)
@@ -171,6 +185,26 @@ By the early 2010s, consensus was clearly load-bearing infrastructure, yet every
 
 ---
 
+## Leases, STONITH, and fencing tokens
+
+Consensus decides *who* leads inside the cluster, but leaders and lock holders also touch **external storage**—a database, an object store, or a shared disk. That boundary created its own evolution:
+
+1. **Plain locks with no expiry.** A central lock server grants a lock until the client releases it. If the holder crashes or drops off the network, the lock stays held forever and everything behind it deadlocks.
+2. **Leases (1989).** Cary Gray and David Cheriton introduced **leases** for distributed file caches: grant ownership for a fixed window (say, 10 seconds). If the holder crashes, the server waits for the timer to expire and hands the lease to someone else. Leases don't need synchronized wall clocks—only bounded clock drift.
+3. **The pause problem.** Leases handle crashes, not pauses. A stop-the-world GC pause, VM migration, or stalled network queue can freeze Node A for 15 seconds while its 10-second lease expires. Node B takes over, then Node A wakes up mid-request and overwrites Node B's state. Checking *"is my lease still valid?"* right before writing doesn't help—the pause can happen *between* the check and the write (a time-of-check to time-of-use race that bit systems like Apache HBase).
+4. **Hardware fencing (STONITH).** High-availability clusters solved this physically with *Shoot The Other Node In The Head*: power-cycling the old node via IPMI/iDRAC or revoking SAN access with SCSI persistent reservations. It works (Pacemaker still relies on it), but requires dedicated hardware you don't have in cloud VMs.
+5. **Monotonic fencing tokens.** Services like Chubby (sequencers), ZooKeeper (`zxid`), and Raft (terms) solve this in software: every time a lock or leadership round is granted, the service issues a strictly increasing number. Every write carries that token, and **the storage layer rejects any write with a token older than the highest it has seen**.
+
+| Mechanism | What it does | Failure mode it solves |
+|-----------|--------------|------------------------|
+| Plain locks | Exclusive access until released | Concurrent access by two nodes |
+| Leases | Exclusive access for a fixed window | A crashed holder blocking everyone forever |
+| Fencing tokens | Attaches an increasing number to every write | A paused/stale leader overwriting the current leader |
+
+This splits responsibility cleanly: **the lease** decides who *should* be acting (liveness), while **the fencing token** ensures a stale holder *can't* corrupt state if it wakes up anyway (safety). The one non-negotiable requirement is that storage itself must check and reject older tokens.
+
+---
+
 ## Raft: designing for clarity (2014)
 
 ### The question
@@ -256,3 +290,6 @@ flowchart LR
 4. [Practical Byzantine Fault Tolerance](https://pmg.csail.mit.edu/papers/osdi99.pdf), Castro and Liskov, 1999.
 5. *Viewstamped Replication Revisited*, Liskov and Cowling, 2012. VR, rewritten clearly.
 6. *The Part-Time Parliament*, Lamport, 1998. The original, mostly for historical context.
+7. [Leases: An Efficient Fault-Tolerant Mechanism for Distributed File Cache Consistency](https://doi.org/10.1145/74850.74870), Gray and Cheriton, 1989. The paper that introduced leases.
+8. *The Chubby Lock Service for Loosely-Coupled Distributed Systems*, Burrows, 2006. Covers sequencers, Chubby's version of fencing tokens.
+9. [How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html), Kleppmann, 2016. Walks through the pause anomaly and fencing tokens step by step.

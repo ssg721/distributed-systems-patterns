@@ -13,13 +13,10 @@ nav = [
   { "Home" = "index.md" },
   { "Coordination & Consistency" = [
     { "Overview" = "01-coordination-and-consistency/README.md" },
-    { "Consensus" = [
+    { "Consensus, leases, and quorums" = [
       { "1. How consensus evolved" = "01-coordination-and-consistency/01-consensus/01-evolution.md" },
       { "2. Why consensus?" = "01-coordination-and-consistency/01-consensus/02-why-consensus.md" },
       { "3. Consensus in real systems" = "01-coordination-and-consistency/01-consensus/03-real-world-systems.md" },
-    ]},
-    { "Leases and fencing tokens" = [
-      { "1. How leases and fencing evolved" = "01-coordination-and-consistency/02-leases-and-fencing/01-evolution.md" },
     ]},
   ]},
 ]

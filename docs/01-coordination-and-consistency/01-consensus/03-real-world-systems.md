@@ -227,13 +227,17 @@ Redis replicates asynchronously from primary to replicas. **Sentinel** processes
 
 ---
 
-## Avoiding consensus by default: Cassandra
+## Leaderless quorums (avoiding consensus): Cassandra and Dynamo
 
-Cassandra is designed to stay writable across regions and partitions without a single leader. Any replica accepts writes, consistency is tuned per request with quorums, and conflicts resolve by last-write-wins timestamp. Putting every write through a leader and majority round trip would sacrifice the write availability Cassandra is chosen for—at the cost of concurrent writes potentially silently overwriting each other.
+Cassandra and Amazon's original Dynamo are designed to stay writable across regions and partitions without a single leader. Any replica accepts writes, and consistency is tuned per request with **quorum reads and writes (`R + W > N`)**:
+
+- With `N = 3` replicas, setting both read and write consistency to `QUORUM` (`R = 2, W = 2`) guarantees `R + W > N`, so reads overlap with the latest write quorum.
+- **Read repair and hinted handoff** heal lagging replicas in the background: if a read sees different versions across replicas, it returns the newest timestamp and pushes it to stale replicas. Under **sloppy quorums**, nodes temporarily store writes for unreachable peers ("hinted handoff")—preserving write availability at the cost of breaking the `R + W > N` overlap guarantee until hints replay.
+- **Conflicts resolve by last-write-wins (LWW)** timestamps rather than a single ordered log. Putting every write through a leader and majority round trip would sacrifice the write availability Cassandra is chosen for—at the cost of concurrent writes potentially silently overwriting each other under clock skew.
 
 For the few operations that require strict uniqueness (e.g., claiming a username), Cassandra exposes **lightweight transactions** (`INSERT ... IF NOT EXISTS`, `UPDATE ... IF`) backed by Paxos on that partition. They take multiple round trips and are used selectively.
 
-*Design takeaway:* pay for consensus only where invariants require it.
+*Design takeaway:* use leaderless `R + W > N` quorums when write availability matters more than total ordering, and pay for consensus only where invariants require it.
 
 ---
 

@@ -312,6 +312,16 @@ Trying to make leader election itself guarantee safety requires a perfect electi
 
 Two nodes can briefly believe they are leader at the same time without corrupting anything.
 
+### Leases: serving fast reads without a majority round trip
+
+Wait—if a paused leader can still *think* it's the leader, what happens on **reads**? If the old leader answers a read from its own stale state, the client sees stale data (violating linearizability).
+
+To prevent that without paying for a majority round trip on every read, consensus systems use **leader leases**:
+
+- Followers promise not to elect a new leader for a fixed lease window (say, 5 seconds), assuming bounded clock drift.
+- While its lease is valid, the leader can serve consistent reads **locally** with zero network round trips.
+- If the leader pauses past its lease, it stops serving local reads; meanwhile, fencing tokens (Rules 5–6) still block any stale writes it might have in flight.
+
 ---
 
 ## Mapping these rules to Raft
@@ -344,6 +354,22 @@ Jim Gray and Leslie Lamport showed that 2PC is the degenerate case of Paxos Comm
 
 ---
 
+## Quorum reads and writes (R + W > N) vs. consensus
+
+Consensus uses majority overlap (`2f + 1` nodes) to agree on a single ordered log. **Leaderless databases** (like Dynamo and Cassandra) use the *same* overlap math without a leader or a log:
+
+- With `N` replicas, every write waits for `W` acknowledgments and every read queries `R` replicas, choosing `R + W > N` (for example, `N = 3, W = 2, R = 2`).
+- Because `R + W > N`, any read quorum overlaps any write quorum in at least one node, so the reader sees the latest written version.
+
+The catch is that **`R + W > N` does not give you consensus**:
+
+- **No total order.** Without a leader and monotonic terms, two clients can write concurrently to different `W` subsets (`{1, 2}` and `{2, 3}`). Replicas end up with different values and no agreed order—forcing the system to pick a winner with last-write-wins timestamps (risking silent data loss under clock skew) or return conflicting siblings via vector clocks.
+- **Stale reads during read repair.** A read that sees one new value and one old value returns the newer one and repairs the lagging replica in the background, but until that repair finishes, a subsequent read might still hit a stale quorum if `R + W <= N` or under **sloppy quorums** (writing to fallback nodes during a partition).
+
+Use leaderless `R + W > N` quorums when write availability across partitions matters more than strict ordering; use consensus when you need a single agreed history.
+
+---
+
 ## Check your understanding
 
 1. Why does a 4th node add no fault tolerance over 3? What does a 5th node add?
@@ -358,7 +384,6 @@ Jim Gray and Leslie Lamport showed that 2PC is the degenerate case of Paxos Comm
 
 ## Next
 
-- [Consensus in real systems](03-real-world-systems.md): how etcd, ZooKeeper, Kafka, Spanner, and CockroachDB apply these rules.
-- [How consensus evolved](01-evolution.md): how Paxos, PBFT, and Raft arrived here.
-- [How leases and fencing evolved](../02-leases-and-fencing/01-evolution.md): Rule 5 generalized to any resource a stale owner can touch.
+- [Consensus in real systems](03-real-world-systems.md): how etcd, ZooKeeper, Kafka, Spanner, CockroachDB, and Cassandra apply these rules.
+- [How consensus evolved](01-evolution.md): how Paxos, PBFT, Raft, and leases/fencing arrived here.
 - The [Raft paper](https://raft.github.io/raft.pdf), sections 5 and 6.
