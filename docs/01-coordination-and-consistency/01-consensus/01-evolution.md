@@ -50,9 +50,58 @@ Paxos splits the job into two logical roles (in practice, the same machines usua
 - **Acceptors** are the cluster nodes that store and vote on values—here, `N1`, `N2`, and `N3`.
 - **Proposers** are the coordinators trying to get a value chosen on behalf of a client. For example, two app servers or leader candidates, `P1` and `P2`, each receive a client request and try to write their value into the same **slot** (one numbered position in a log, like entry `#1`: `"A sends ₹100 to B"`). Here, `P1` wants `X` and `P2` wants `Y`.
 
+**The protocol, step by step**
+
+To get one value chosen for one slot, a proposer talks to the acceptors in two rounds. A value is **chosen** once a majority of acceptors (2 out of 3 here) have accepted it under the same proposal number.
+
+- **Round 1, Prepare** (steps 1 and 2): ask for permission, and find out what already happened.
+- **Round 2, Accept** (steps 3 to 5): get the value stored.
+
+The exact sequence is:
+
+1. **The proposer picks a proposal number `n`** that it has never used before, and sends `Prepare(n)` to a majority of acceptors (in practice, usually to all of them). It does not send its value yet.
+2. **Each acceptor compares `n` with the highest number it has already promised.**
+    - If `n` is higher, it replies with a **promise**: "I will not accept any proposal numbered below `n`." If it has already accepted a proposal, it also sends back that proposal's number and value.
+    - Otherwise, it ignores the request or replies with a rejection.
+3. **The proposer waits for promises from a majority, picks the value, and sends `Accept(n, value)` to the acceptors.** It picks the value like this:
+    - If any reply carried an already accepted value, it must use the one with the highest proposal number.
+    - If no reply carried a value, it is free to use its own.
+4. **Each acceptor accepts `(n, value)`, unless it has promised a number higher than `n` in the meantime.** If it accepts, it stores the pair and replies "accepted".
+5. **Once a majority has accepted, the value is chosen.** The proposer sees this from the replies, and tells the client and the other nodes.
+
+If the proposer cannot get a majority in either round, it goes back to step 1 with a higher number. Acceptors write each promise and each accepted value to disk *before* replying, so a restart does not make them forget.
+
+With no competition, a full run looks like this:
+
+```mermaid
+sequenceDiagram
+    participant P1 as P1 (wants X)
+    participant N1
+    participant N2
+    participant N3
+    Note over P1,N3: Round 1: Prepare
+    P1->>N1: Prepare(1)
+    P1->>N2: Prepare(1)
+    P1->>N3: Prepare(1)
+    N1-->>P1: promise (nothing yet)
+    N2-->>P1: promise (nothing yet)
+    N3-->>P1: promise (nothing yet)
+    Note over P1: Majority promised, no earlier value, so use X
+    Note over P1,N3: Round 2: Accept
+    P1->>N1: Accept(1, X)
+    P1->>N2: Accept(1, X)
+    P1->>N3: Accept(1, X)
+    N1-->>P1: accepted
+    N2-->>P1: accepted
+    Note over P1: Majority accepted, X is chosen
+    N3-->>P1: accepted
+```
+
+The rest of this section explains why each part is needed: why there are two rounds, where the numbers come from, and why a proposer may have to give up its own value.
+
 **Why one round fails**
 
-Suppose both proposers simply send their value and declare victory on 2 votes (a majority).
+Suppose we skip the Prepare round. Both proposers simply send their value and declare victory on 2 votes (a majority).
 
 1. `P1` reaches `N1` and `N2` → both record `X`. `X` has a majority, so `P1` considers it **chosen**.
 2. A moment later, `P2` reaches `N2` and `N3` → both overwrite their slot with `Y`. `Y` also has a majority, so `P2` considers it **chosen**.
@@ -71,11 +120,11 @@ They don't. Instead, **each proposer gets its own disjoint set of numbers** by p
 
 **The two rules that make it safe**
 
-With unique proposal numbers in place, Paxos prevents overwrites using two rules across two rounds:
+With unique proposal numbers in place, Paxos prevents overwrites using two rules. You have already seen both in the steps above:
 
-1. **Before proposing a value, ask a majority what they already accepted** (*Prepare*).
+1. **Before proposing a value, ask a majority what they already accepted** (steps 2 and 3).
    If *any* node in that majority has already accepted a value, **you must drop your own value and propose the one with the highest proposal number you heard back.**
-2. **Make that same majority promise to ignore any older proposal `< n`.**
+2. **Make that same majority promise to ignore any older proposal `< n`** (steps 2 and 4).
    Otherwise, a delayed message from `P1` could slip in *after* `P2` checked and change the outcome behind `P2`'s back.
 
 Now replay the race with those two rules:
