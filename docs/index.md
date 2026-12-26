@@ -100,7 +100,7 @@ If you've built a backend service and worked with a relational database, you hav
 
 Keeping multiple machines in agreement when nodes crash and the network drops, delays, or reorders messages.
 
-<p class="dsp-chips" markdown="span">[Consensus, leases & quorums](01-coordination-and-consistency/01-consensus/01-evolution.md){ .dsp-chip .dsp-chip--done } <span class="dsp-chip">Logical clocks</span> <span class="dsp-chip">Two-phase commit vs sagas</span> <span class="dsp-chip">Transactional outbox and CDC</span> <span class="dsp-chip">Idempotency keys</span></p>
+<p class="dsp-chips" markdown="span">[Consensus, leases & quorums](01-coordination-and-consistency/01-consensus/01-evolution.md){ .dsp-chip .dsp-chip--done } [Logical clocks](01-coordination-and-consistency/02-logical-clocks/01-logical-clocks.md){ .dsp-chip .dsp-chip--done } <span class="dsp-chip dsp-chip--next">Two-phase commit vs sagas</span> <span class="dsp-chip">Transactional outbox and CDC</span> <span class="dsp-chip">Idempotency keys</span></p>
 
 </div>
 

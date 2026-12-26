@@ -14,7 +14,7 @@ Each pattern starts with a simple design that fails, walks through the obvious f
     1. [How consensus evolved: Paxos, PBFT, Raft, and Leases](docs/01-coordination-and-consistency/01-consensus/01-evolution.md)
     2. [Why consensus? A story](docs/01-coordination-and-consistency/01-consensus/02-why-consensus.md)
     3. [Consensus in real systems](docs/01-coordination-and-consistency/01-consensus/03-real-world-systems.md)
-- Logical clocks *(planned)*
+- [Logical clocks](docs/01-coordination-and-consistency/02-logical-clocks/01-logical-clocks.md)
 - Two-phase commit vs sagas *(planned)*
 - Transactional outbox and CDC *(planned)*
 - Idempotency keys *(planned)*

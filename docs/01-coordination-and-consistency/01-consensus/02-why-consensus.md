@@ -363,7 +363,7 @@ Consensus uses majority overlap (`2f + 1` nodes) to agree on a single ordered lo
 
 The catch is that **`R + W > N` does not give you consensus**:
 
-- **No total order.** Without a leader and monotonic terms, two clients can write concurrently to different `W` subsets (`{1, 2}` and `{2, 3}`). Replicas end up with different values and no agreed order—forcing the system to pick a winner with last-write-wins timestamps (risking silent data loss under clock skew) or return conflicting siblings via vector clocks.
+- **No total order.** Without a leader and monotonic terms, two clients can write concurrently to different `W` subsets (`{1, 2}` and `{2, 3}`). Replicas end up with different values and no agreed order—forcing the system to pick a winner with last-write-wins timestamps (risking silent data loss under clock skew) or return conflicting siblings via [vector clocks](../02-logical-clocks/01-logical-clocks.md#vector-clocks-one-number-per-machine).
 - **Stale reads during read repair.** A read that sees one new value and one old value returns the newer one and repairs the lagging replica in the background, but until that repair finishes, a subsequent read might still hit a stale quorum if `R + W <= N` or under **sloppy quorums** (writing to fallback nodes during a partition).
 
 Use leaderless `R + W > N` quorums when write availability across partitions matters more than strict ordering; use consensus when you need a single agreed history.
