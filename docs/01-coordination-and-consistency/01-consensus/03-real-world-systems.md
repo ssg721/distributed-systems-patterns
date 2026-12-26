@@ -105,29 +105,105 @@ Consul also exposes explicit read consistency modes: *default* (leader read, fas
 
 ### Kafka (KRaft)
 
-A busy Kafka cluster ingests millions of messages per second—far too high a rate for a single consensus group to handle for every byte. At the same time, two brokers thinking they lead the same partition would fork the log.
+Kafka stores messages in **partitions**. A partition is a log: new messages are added only at the end. Suppose UPI payments go to the partition `payments-0`, with copies on three servers (**brokers**) B1, B2 and B3. B1 is the leader, so all producers write to B1, and B2 and B3 copy from it.
 
-Kafka separates control from data:
+#### Where consensus is needed
+
+Now B1 goes silent. B2 cannot tell which of these has happened:
+
+- **B1 is dead.** Then B2 must take over, or payments stop.
+- **B1 is alive, but the network between them is broken.** Then B2 must not simply take over, because some producers may still be writing to B1. We would have two different payment logs, and no way to say which one is correct.
+
+From B2's side, both cases look the same: silence. So the brokers cannot safely decide this among themselves. They need someone outside to decide who the leader is, and that answer must be unique and must survive a crash. This is where Kafka needs consensus: for **decisions about the cluster**, not for the payments.
+
+Such decisions are called **metadata**: which brokers are alive, who leads each partition, and which copies are up to date.
+
+#### Before KRaft: ZooKeeper
+
+Earlier, Kafka kept these decisions in ZooKeeper, a separate cluster of 3 or 5 servers. One broker acted as the **controller**: it made the decisions, and ZooKeeper stored them safely.
+
+This worked, but the same facts now lived in three places: in ZooKeeper, in the controller's memory, and in each broker's memory. They could become different. For example, if the controller failed to deliver an update to a broker after a few retries, that broker continued with old information. Also, each new controller had to load the full state from ZooKeeper before it could start work.
+
+**KRaft** (Kafka Raft) removes the separate system. A small group of Kafka servers called **controllers** stores the decisions in a log, and uses Raft to agree on that log. Since Kafka 4.0 (March 2025), KRaft is the only mode.
 
 ```mermaid
 flowchart TB
-    subgraph CQ["Controller quorum: Raft over the metadata log"]
-        C1((controller 1<br/>active)) --- C2((controller 2)) --- C3((controller 3))
+    subgraph CQ["Controllers: agree on decisions using Raft"]
+        C1((C1<br/>active)) --- C2((C2)) --- C3((C3))
     end
-    subgraph BR["Brokers: partition data, ISR replication"]
-        B1["Broker 1<br/>leader of P0"] -->|followers fetch| B2["Broker 2<br/>follower of P0"]
-        B1 -->|followers fetch| B3["Broker 3<br/>follower of P0"]
+    subgraph BR["Brokers: store the payments"]
+        B1["B1<br/>leader of payments-0"] -->|copy payments| B2["B2"]
+        B1 -->|copy payments| B3["B3"]
     end
-    CQ -.->|leaders, epochs, ISR| BR
+    CQ -.->|who leads, who is up to date| BR
 ```
 
-- **A small controller quorum** (3 or 5 nodes) runs Raft over the metadata log: live brokers, partition assignments, leaders, and epochs. As of Kafka 4.0 (March 2025), KRaft is the only mode; ZooKeeper support was removed.
-- **Partition data uses ISR (in-sync replica) replication.** With `acks=all` and `min.insync.replicas=2`, a write is acknowledged once every in-sync replica has persisted it.
-- **Failover is fenced by leader epochs.** When a partition leader dies, the controller elects a replacement from the ISR and increments the partition's **leader epoch**. Requests from the old leader carry a stale epoch and are rejected.
+#### How a decision becomes final
 
-ISR works without running Raft per message because the authoritative *membership* of the ISR and the current leader epoch are themselves decided by Raft.
+Take three controllers: C1, C2 and C3. Each one keeps the **metadata log** on its own disk. Every decision is one new line at the end of this log. Only one of them, the **active controller**, may add new lines. Here it is C1.
 
-*Design takeaway:* you don't need consensus on every byte. Put consensus on *who leads and which replicas are in sync*, and replicate bulk data more cheaply underneath.
+B1 has stopped sending heartbeats, so C1 decides that B2 should lead `payments-0`. The log has 100 lines, so this becomes line 101:
+
+```mermaid
+sequenceDiagram
+    participant C2
+    participant C1 as C1 (active)
+    participant C3
+    Note over C1: Writes line 101 to disk:<br/>"B2 leads payments-0"
+    Note over C1: 1 copy, not final yet
+    C2->>C1: I have up to 100, what is next?
+    C1-->>C2: line 101
+    Note over C2: Writes line 101 to disk
+    C2->>C1: I have up to 101, what is next?
+    Note over C1: 2 of 3 have it, so line 101 is final
+    Note over C3: Slow, still at line 100
+```
+
+**A line is final once a majority (2 of 3) has it on disk.** Only then is it applied. The brokers copy the same log, so B2 reads line 101 and starts working as the leader. Brokers only read the log: they do not vote, and their copies do not count towards the majority.
+
+A broker that was away for a minute asks for the lines after its last one. It does not need the full state again.
+
+#### What if the active controller crashes?
+
+C1 crashes now. C2 has 101 lines, and C3 has only 100. If C3 took over, it would write something else as line 101, and a final decision would be lost.
+
+One voting rule prevents this: **a controller never votes for another whose log is behind its own.**
+
+- C3 asks C2 for a vote. C2 refuses, because C3's log is behind.
+- C2 asks C3 for a vote. C3 agrees. With its own vote, C2 has 2 of 3, and becomes the active controller.
+
+This always works, because a final line is on at least two controllers and a winner needs two votes. So at least one voter has the line.
+
+Every election also gets a higher number, called the **epoch** (the same as a Raft term). Suppose C1 was elected in epoch 7, and C2 in epoch 8. When C1 comes back, it sees epoch 8 and becomes a follower. If C1 had written a line that nobody copied, it removes that line and copies from C2. This is safe, because the line was never final.
+
+#### What if the old leader B1 is still alive?
+
+B1 was only cut off from the network. It does not know that B2 has replaced it, and it does **not** stop by itself. Suppose a producer can still reach B1 and sends "A pays ₹100". The result depends on the producer's `acks` setting:
+
+- **`acks=all`:** B1 can confirm the payment only after every up-to-date copy has it. B2 and B3 are cut off, so they never copy it. B1 cannot remove them from the list of up-to-date copies either, because only the controller can change that list. So B1 cannot confirm the payment. The producer times out, and sends it to B2.
+- **`acks=1`:** B1 confirms the payment without waiting for anyone. When B1 comes back, it becomes a follower and removes this payment, because B2's log does not have it. The producer was told "done", but the payment is lost.
+
+Each partition has its own number too, the **leader epoch**, which goes up with every new leader. When the network returns, B1 sees the higher number and starts copying from B2. Kafka does not depend on the old leader knowing that it is old. With `acks=all`, it makes sure that an old leader cannot confirm anything alone.
+
+#### Why the payments do not use Raft
+
+The list of up-to-date copies is called the **ISR** (in-sync replicas). With `acks=all`, a payment is confirmed once every replica in the ISR has it. If the ISR has fewer replicas than `min.insync.replicas`, the leader refuses the write.
+
+| | Decisions (metadata log) | Payments (partitions) |
+|---|---|---|
+| Final when | A majority has it | Every replica in the ISR has it |
+| Copies needed to survive `f` failures without losing data | `2f + 1` | `f + 1` |
+| Flushed to disk before it counts? | Yes | No, by default. Safety comes from having several copies |
+
+ISR needs fewer copies, which matters when a cluster handles lakhs of messages per second. But it works only if everyone agrees on who is in the ISR. That list is itself a decision in the metadata log, so Raft protects it.
+
+#### How KRaft differs from standard Raft
+
+It is the same algorithm, with one main change. In standard Raft, the leader **sends** new lines to the followers. In KRaft, the followers **ask** for them, as in the diagram above. Kafka brokers already copied messages in this way.
+
+*Design takeaway:* you do not need consensus on every byte. Use it only for *who leads and which copies are up to date*, and copy the large data in a cheaper way under those decisions.
+
+*Sources:* [KIP-500](https://cwiki.apache.org/confluence/display/KAFKA/KIP-500%3A+Replace+ZooKeeper+with+a+Self-Managed+Metadata+Quorum) (why ZooKeeper was replaced), [KIP-595](https://cwiki.apache.org/confluence/display/KAFKA/KIP-595%3A+A+Raft+Protocol+for+the+Metadata+Quorum) (the Raft protocol in Kafka), [KIP-631](https://cwiki.apache.org/confluence/display/KAFKA/KIP-631%3A+The+Quorum-based+Kafka+Controller) (the controller), and the [Kafka design documentation](https://kafka.apache.org/43/design/design/) (ISR and `acks`).
 
 ---
 
@@ -260,6 +336,7 @@ For the few operations that require strict uniqueness (e.g., claiming a username
 
 1. etcd loses quorum. Which parts of Kubernetes keep running, and which stop? Why?
 2. Kafka replicates partition data via ISR and metadata via Raft. What breaks if controller metadata used ISR instead?
-3. Trace step by step how a MongoDB write acknowledged with `w: 1` is lost on failover, and what changes with `w: "majority"`.
-4. Raft already guarantees one leader per term. Why does CockroachDB still require a *lease* before serving local reads?
-5. Suppose your service requires that only one worker executes each job. Which primitive from this page fits, and what happens if that worker hits a 30-second GC pause?
+3. Kafka's active controller writes a decision to its own log and crashes before any other controller copies it. Is the decision lost? Does anyone suffer because of it?
+4. Trace step by step how a MongoDB write acknowledged with `w: 1` is lost on failover, and what changes with `w: "majority"`.
+5. Raft already guarantees one leader per term. Why does CockroachDB still require a *lease* before serving local reads?
+6. Suppose your service requires that only one worker executes each job. Which primitive from this page fits, and what happens if that worker hits a 30-second GC pause?
